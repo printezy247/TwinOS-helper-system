@@ -11,7 +11,7 @@ Verbs (one line each in the ```abdul``` block, like every other ABDUL verb):
 
     twinos_draft: TEMPLATE | RAW LINES OR JSON [| ask]     draft a post; "ask" sends it to Jack's phone for approval
     twinos_draft: batch                                     the Wednesday batch into the Desk group
-    twinos_schedule: CONTENT ID 📅 YYYY-MM-DD ⏰ HH:MM [on telegram, threads]
+    twinos_schedule: CONTENT ID 📅 YYYY-MM-DD ⏰ HH:MM
     twinos_result: SIGNAL ID                                result reply under the signal, wording from the board
     twinos_link: src-campaign-yymm | SOURCE | CAMPAIGN | PARTNER
     twinos_friday: latest | YYYY-MM-DD
@@ -42,7 +42,7 @@ import twinos_mcp as tm  # noqa: E402  (one HTTP implementation for both bridges
 # Every TwinOS verb ABDUL knows, in ACTION_SCHEMA's own format. The capitals are placeholders, as in bin/abdul.
 TWINOS_VERBS = [
     {"verb": "twinos_draft", "arg": "TEMPLATE | RAW LINES OR JSON | ask", "what": "draft an EzyMap post (ask = to Jack's phone for approval; 'batch' alone = the Wednesday batch)", "on": ["hub"]},
-    {"verb": "twinos_schedule", "arg": "CONTENT ID 📅 YYYY-MM-DD ⏰ HH:MM on PLATFORMS", "what": "schedule an approved, claim-free EzyMap post", "on": ["hub"]},
+    {"verb": "twinos_schedule", "arg": "CONTENT ID 📅 YYYY-MM-DD ⏰ HH:MM", "what": "schedule an approved, claim-free EzyMap post", "on": ["hub"]},
     {"verb": "twinos_result", "arg": "SIGNAL ID", "what": "post the result reply under a signal, numbers from the board", "on": ["hub"]},
     {"verb": "twinos_link", "arg": "src-campaign-yymm | SOURCE | CAMPAIGN | PARTNER", "what": "a named EzyMap invite link", "on": ["hub"]},
     {"verb": "twinos_friday", "arg": "latest | YYYY-MM-DD", "what": "the EzyMap Friday numbers", "on": ["hub"]},
@@ -54,7 +54,7 @@ TWINOS_VERBS = [
 TWINOS_VERB_NAMES = [v["verb"] for v in TWINOS_VERBS]
 
 # Words from the arg templates above that must never be treated as real values (joins PLACEHOLDER_RE in bin/abdul).
-TWINOS_PLACEHOLDERS = r"TEMPLATE \||RAW LINES OR JSON|CONTENT ID|SIGNAL ID|src-campaign-yymm \||TOPIC \| POPULARITY|on PLATFORMS"
+TWINOS_PLACEHOLDERS = r"TEMPLATE \||RAW LINES OR JSON|CONTENT ID|SIGNAL ID|src-campaign-yymm \||TOPIC \| POPULARITY"
 
 # The paragraph that joins P4_HELP so the model knows when to use these verbs. %s is the user's name.
 TWINOS_HELP = (
@@ -98,7 +98,6 @@ def _tool(name, args):
 T_DUE = re.compile(r"📅\s*(\d{4}-\d{2}-\d{2})")
 T_TIME = re.compile(r"⏰\s*(\d{1,2}:\d{2})")
 T_AT = re.compile(r"\b(\d{4}-\d{2}-\d{2})(?:[ T](\d{1,2}:\d{2}))?")
-T_ON = re.compile(r"\bon\s+([a-z, ]+)$", re.I)
 
 
 def _parts(arg):
@@ -161,9 +160,7 @@ def do_draft(arg, conf):
 
 
 def do_schedule(arg, conf):
-    m_on = T_ON.search(arg)
-    platforms = [p.strip().lower() for p in m_on.group(1).split(",") if p.strip()] if m_on else []
-    body = T_ON.sub("", arg).strip()
+    body = arg.strip()
     due = (T_DUE.search(body) or [None, None])[1]
     tm_ = (T_TIME.search(body) or [None, None])[1]
     if not due:
@@ -176,15 +173,12 @@ def do_schedule(arg, conf):
     args = {"content_id": cid}
     if due:
         args["when"] = due + ("T%s:00" % tm_.zfill(5) if tm_ else "")
-    if platforms:
-        args["platforms"] = platforms
     res, err = _tool("twinos_schedule", args)
     if err:
         if "claim" in err.lower() or "403" in err:
             return "not scheduled: that one has a price, level, result or offer in it. Jack approves it on his phone first."
         return "schedule failed: " + err
-    return "scheduled %s%s%s" % (cid, (" for %s %s" % (due, tm_ or "")).rstrip() if due else " in the next slot",
-                                 (" on " + ", ".join(platforms)) if platforms else "")
+    return "scheduled %s%s" % (cid, (" for %s %s" % (due, tm_ or "")).rstrip() if due else " in the next slot")
 
 
 def do_result(arg, conf):

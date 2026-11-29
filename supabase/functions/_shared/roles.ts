@@ -52,6 +52,7 @@ export type Action =
   | "jobs.claim"
   | "jobs.result"
   | "jobs.enqueue"
+  | "ai.generate" // POST /ai/generate: LLM calls cost money, so not every viewer
   | "hook.promote"; // E2: swap the promoted (incumbent) hook; Jack approves, never automatic
 
 const ALL: Role[] = [
@@ -123,6 +124,9 @@ export const PERMISSIONS: Record<Action, readonly Role[]> = {
   "jobs.claim": ["pc_worker"],
   "jobs.result": ["pc_worker"],
   "jobs.enqueue": ["jack", "abdul", "cron"],
+  // Generation spends money on OpenRouter, so it is the same pair that already
+  // drives drafting and research — not a dashboard viewer.
+  "ai.generate": ["jack", "abdul"],
   // E2: the wrong hook costs reach, so promotion is a proposal Jack approves —
   // same single-person shape as content.approve.
   "hook.promote": ["jack"],

@@ -90,6 +90,23 @@ const num = (v: unknown): number | null => {
   return Number.isFinite(n) ? n : null;
 };
 
+/**
+ * A Graph insight value is normally a number, but `post_reactions_by_type_total`
+ * is an object of counts (`{like: 5, love: 2, ...}`). Number({...}) is NaN, so
+ * sum the object's numeric members; anything else falls back to Number().
+ */
+function insightValue(v: unknown): number {
+  if (v !== null && typeof v === "object") {
+    let sum = 0;
+    for (const inner of Object.values(v as Record<string, unknown>)) {
+      const n = Number(inner);
+      if (Number.isFinite(n)) sum += n;
+    }
+    return sum;
+  }
+  return Number(v ?? 0);
+}
+
 /** Graph insights arrive as `[{ name, values: [{ value }] }]` — first value per name. */
 export function insightMap(body: Record<string, unknown>): Map<string, number> {
   const out = new Map<string, number>();
@@ -98,7 +115,7 @@ export function insightMap(body: Record<string, unknown>): Map<string, number> {
     : [];
   for (const m of data) {
     if (!m?.name) continue;
-    out.set(m.name, Number(m.values?.[0]?.value ?? 0));
+    out.set(m.name, insightValue(m.values?.[0]?.value));
   }
   return out;
 }
@@ -110,7 +127,7 @@ export function insightSum(body: Record<string, unknown>, name: string): number 
     : [];
   const entry = data.find((m) => m?.name === name);
   if (!entry?.values) return 0;
-  return entry.values.reduce((sum, v) => sum + Number(v?.value ?? 0), 0);
+  return entry.values.reduce((sum, v) => sum + insightValue(v?.value), 0);
 }
 
 /** Follow Meta Graph cursor pagination across pages, capped to avoid runaway calls. */

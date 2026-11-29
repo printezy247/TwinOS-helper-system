@@ -11,7 +11,9 @@
  */
 
 const NEEDS_QUOTES = /[",\r\n]/;
-const FORMULA_START = /^[=+@\t\r]/;
+// A leading space must not hide a formula: match the start after optional
+// whitespace, so " =HYPERLINK(...)" is defused just like "=HYPERLINK(...)".
+const FORMULA_START = /^\s*[=+@\t\r]/;
 
 export function csvCell(value: unknown): string {
   if (value === null || value === undefined) return "";

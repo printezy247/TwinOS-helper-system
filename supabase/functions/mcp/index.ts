@@ -135,7 +135,9 @@ async function searchFeed(args: Record<string, unknown>): Promise<ToolResult> {
   const since = weekParam(args.since); // YYYY-MM-DD is the shape any caller sends
   let q = admin().from("feed_items")
     .select("id, title, summary, link, published_at, feeds(name)")
-    .or(`title.ilike.%${needle}%,summary.ilike.%${needle}%`);
+    // A raw .or() string is PostgREST syntax, where the wildcard is `*`; the
+    // `%...%` shape only works inside supabase-js's .ilike() helper.
+    .or(`title.ilike.*${needle}*,summary.ilike.*${needle}*`);
   if (since) q = q.gte("published_at", since);
   const { data, error } = await q.order("published_at", { ascending: false }).limit(limit);
   if (error) throw new HttpError(503, "upstream_failed", error.message);

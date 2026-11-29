@@ -64,8 +64,8 @@ fi
 
 # --- install -----------------------------------------------------------------
 say "2. folders"
-mkdir -p "$HOME/EzyMap/out" "$HOME/EzyMap/telechurn" "$BACKUP_DIR" "$HOME/.config/systemd/user"
-say "   ~/EzyMap/{out,telechurn,backups}"
+mkdir -p "$HOME/EzyMap/out" "$HOME/EzyMap/telechurn" "$BACKUP_DIR" "$HOME/TwinOS-data" "$HOME/.config/systemd/user"
+say "   ~/EzyMap/{out,telechurn,backups} and ~/TwinOS-data"
 
 say "3. unit -> $UNIT_DST"
 cp "$UNIT_SRC" "$UNIT_DST"

@@ -29,10 +29,22 @@ const unwrapCdata = (raw: string) => raw.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, 
 
 export function decodeEntities(raw: string): string {
   let s = unwrapCdata(raw);
-  s = s.replace(/&#x([0-9a-f]+);/gi, (_, hex: string) => String.fromCodePoint(parseInt(hex, 16)));
-  s = s.replace(/&#(\d+);/g, (_, dec: string) => String.fromCodePoint(parseInt(dec, 10)));
+  s = s.replace(/&#x([0-9a-f]+);/gi, (m, hex: string) => codePoint(parseInt(hex, 16)) ?? m);
+  s = s.replace(/&#(\d+);/g, (m, dec: string) => codePoint(parseInt(dec, 10)) ?? m);
   s = s.replace(/&(?:amp|lt|gt|quot|apos|nbsp|mdash|ndash|hellip);|&#34;|&#39;|&#160;/g, (m) => ENTITIES[m] ?? m);
   return s.trim();
+}
+
+/**
+ * A numeric character reference, or null when it is not a usable code point.
+ * One malformed entity (`&#xD800;`, `&#0;`, `&#x110000;`) must not throw and
+ * blank the whole feed: the caller keeps the literal text instead. NUL is
+ * refused too — it truncates strings downstream and never belongs in prose.
+ */
+function codePoint(n: number): string | null {
+  if (!Number.isInteger(n) || n <= 0 || n > 0x10ffff) return null;
+  if (n >= 0xd800 && n <= 0xdfff) return null; // lone surrogate
+  return String.fromCodePoint(n);
 }
 
 /**

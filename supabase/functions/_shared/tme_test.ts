@@ -18,6 +18,8 @@ function page(subs: string | null, posts: Array<{ id: number; views: string | nu
 Deno.test("parseCount reads plain numbers and K / M suffixes", () => {
   assertEquals(parseCount("101"), 101);
   assertEquals(parseCount("1 234"), 1234);
+  assertEquals(parseCount("1,234,567"), 1_234_567);
+  assertEquals(parseCount("1,234.5K"), 1_234_500);
   assertEquals(parseCount("1.2K"), 1200);
   assertEquals(parseCount("12K"), 12000);
   assertEquals(parseCount("3.4M"), 3_400_000);

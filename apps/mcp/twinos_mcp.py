@@ -139,8 +139,8 @@ TOOLS = [
     ("twinos_request_approval", "Push a drafted content item to the EzyMap Desk group with Approve/Edit/Reject buttons. Only Jack can press them.",
      {"content_id": "string", "note": "string"}, ["content_id"]),
     ("twinos_schedule", "Create publish jobs for an approved, claim-free item (lessons, polls, reminders). Items with a price, level, result "
-                        "or offer are refused by the server until Jack approves them. 'when' = ISO datetime, 'platforms' = e.g. [\"telegram\"].",
-     {"content_id": "string", "when": "string", "platforms": "array"}, ["content_id"]),
+                        "or offer are refused by the server until Jack approves them. 'when' = ISO datetime; the item's own platform is used.",
+     {"content_id": "string", "when": "string"}, ["content_id"]),
     ("twinos_result_reply", "Post the result reply (TP1, TP2, BE, SL) under the original signal. Wording and numbers come from the board row; "
                             "ABDUL supplies only the signal id. A result that is not on the board is refused.",
      {"signal_id": "string"}, ["signal_id"]),
@@ -446,7 +446,8 @@ def tool_call(name, a, idem=None):
     if name == "twinos_schedule":
         # POST /content/{id}/schedule { run_at }. No "when" means publish on the
         # item's own schedule, which is what the function does with run_at absent
-        # (the Desk flow is "OK, and it goes out").
+        # (the Desk flow is "OK, and it goes out"). The route takes no platform:
+        # a post publishes on the platform it was drafted for.
         cid = urllib.parse.quote(str(a["content_id"]))
         body: dict = {}
         if a.get("when"):

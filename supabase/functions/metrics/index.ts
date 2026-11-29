@@ -88,9 +88,18 @@ async function saveSocialRows(db: SupabaseClient, rows: SocialRow[]): Promise<nu
     r.followers_gained = subscriberDelta(prevSubs, nextSubs);
   }
 
+  // Collapse repeated polls within the same hour onto one row: the table is
+  // unique on (platform, platform_post_id, captured_at), and captured_at
+  // defaults to now(), so every poll made its own row. Bucket captured_at to
+  // the top of the current hour and upsert with ignore-duplicates — the first
+  // observation in the hour wins and the rest of the cron ticks are no-ops.
+  const hour = new Date();
+  hour.setUTCMinutes(0, 0, 0);
+  const capturedAt = hour.toISOString();
   const payload = rows.map((r) => ({
     platform: r.platform,
     platform_post_id: r.platform_post_id,
+    captured_at: capturedAt,
     variant_id: r.platform_post_id.startsWith("account:")
       ? null
       : pickVariant(refs.get(r.platform_post_id) ?? [], r.platform),
@@ -104,7 +113,10 @@ async function saveSocialRows(db: SupabaseClient, rows: SocialRow[]): Promise<nu
     source: "api",
     raw: r.raw,
   }));
-  const { error } = await db.from("post_metrics").insert(payload);
+  const { error } = await db.from("post_metrics").upsert(payload, {
+    onConflict: "platform,platform_post_id,captured_at",
+    ignoreDuplicates: true,
+  });
   if (error) throw bad(`post_metrics: ${error.message}`);
   return payload.length;
 }

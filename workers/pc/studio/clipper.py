@@ -5,9 +5,9 @@ Phase 5 stub with the real pipeline shape:
   2. faster-whisper (GPU) transcribes with word timestamps
   3. highlight picks: longest fluent runs that contain a map/level/lesson keyword
   4. ffmpeg cuts each pick to a clean clip (no face tracking on chart videos)
-  5. SRT captions per clip + a cover text suggestion (3–5 words from the hook)
+  5. SRT + word-level ASS captions per clip, and a cover text suggestion (3–5 words from the hook)
 
-Output folder: <source dir>/clips/<stem>/ with clip_N.mp4, clip_N.srt, clips.json.
+Output folder: <source dir>/clips/<stem>/ with clip_N.mp4, clip_N.srt, clip_N.ass, clips.json.
 CapCut stays the editor: nothing here burns captions in (plan §5).
 """
 
@@ -87,7 +87,20 @@ def load_model(model_class: Any = None, name: str = MODEL_NAME) -> tuple[Any, st
 def transcribe(audio: Path, lang: str) -> list[dict[str, Any]]:
     model, _device, _compute_type = load_model()
     segments, _ = model.transcribe(str(audio), language=lang if lang in ("en", "ms") else None, word_timestamps=True)
-    return [{"start": s.start, "end": s.end, "text": s.text.strip()} for s in segments]
+    rows: list[dict[str, Any]] = []
+    for s in segments:
+        row: dict[str, Any] = {"start": s.start, "end": s.end, "text": s.text.strip()}
+        # The word timings are what the burned-in captions use (ass_words);
+        # a segment the model gave none for still captions from its text.
+        words = [
+            {"start": float(w.start), "end": float(w.end), "word": str(w.word).strip()}
+            for w in (getattr(s, "words", None) or [])
+            if str(getattr(w, "word", "")).strip()
+        ]
+        if words:
+            row["words"] = words
+        rows.append(row)
+    return rows
 
 
 def pick_highlights(segments: list[dict[str, Any]], max_clips: int) -> list[dict[str, Any]]:
@@ -162,17 +175,21 @@ def ass_words(segments: list[dict[str, Any]], offset: float = 0.0) -> str:
 
 def srt(segments: list[dict[str, Any]], offset: float) -> str:
     def ts(t: float) -> str:
-        t = max(t - offset, 0.0)
-        h, r = divmod(t, 3600)
-        m, s = divmod(r, 60)
-        return f"{int(h):02}:{int(m):02}:{int(s):02},{int((s % 1) * 1000):03}"
+        # Milliseconds from the total, like ass_time: truncating the fraction
+        # wrote 0.29 s as ,289 and drifted a millisecond on every line.
+        total_ms = int(round(max(t - offset, 0.0) * 1000))
+        h, rem = divmod(total_ms, 3600 * 1000)
+        m, rem = divmod(rem, 60 * 1000)
+        s, ms = divmod(rem, 1000)
+        return f"{h:02}:{m:02}:{s:02},{ms:03}"
     return "\n".join(f"{n}\n{ts(s['start'])} --> {ts(s['end'])}\n{s['text']}\n" for n, s in enumerate(segments, 1))
 
 
 def run(source: Path, lang: str = "en", max_clips: int = 5, layout: str | None = None,
         face_box: layouts.FaceBox | None = None, end_text: str | None = None) -> dict[str, Any]:
     """Cut the live into clips. `layout` (chart_full, chart_face, blurred_fill) makes them 1080x1920;
-    `end_text` (the risk line) is made into a 3 second card and joined on every clip."""
+    `end_text` (the risk line) is made into a 3 second card and joined on every clip.
+    Every clip gets a .srt and a word-level .ass for CapCut."""
     if layout is not None:
         layouts.filter_graph(layout, face_box)  # refuse a bad layout or face box before any work is done
     ff = _ffmpeg()
@@ -204,6 +221,9 @@ def run(source: Path, lang: str = "en", max_clips: int = 5, layout: str | None =
                 joined.replace(clip)
         inside = [s for s in segments if s["start"] >= p["start"] and s["end"] <= p["end"]]
         (out / f"clip_{n}.srt").write_text(srt(inside, p["start"]), encoding="utf-8")
+        # Word-by-word burned-in captions are the shorts standard: CapCut gets
+        # both the plain SRT and the ASS with per-word events.
+        (out / f"clip_{n}.ass").write_text(ass_words(inside, p["start"]), encoding="utf-8")
         clips.append({"file": clip.name, "start": p["start"], "end": p["end"], "cover": p["cover"],
                       "layout": layout, "end_card": bool(end_text),
                       "risk_line_needed": not end_text})  # plan §9.G.58: spoken/on-screen risk line is Jack's call in CapCut

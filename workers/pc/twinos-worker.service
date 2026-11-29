@@ -37,7 +37,9 @@ Environment=PYTHONUNBUFFERED=1
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
-ReadWritePaths=%h/EzyMap
+# The drop folder, backups and Telechurn CSVs; TwinOS-data holds the
+# HyperFrames renders (studio/hyperframes.py) and the voice reference clips.
+ReadWritePaths=%h/EzyMap %h/TwinOS-data
 ProtectHome=read-only
 # The worker never listens; it only makes outbound HTTPS calls.
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX

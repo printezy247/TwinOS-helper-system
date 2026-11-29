@@ -8,11 +8,14 @@
  * does the fetching.
  */
 
-/** "101", "1 234", "1.2K", "3.4M" -> a number; anything else -> null. */
+/** "101", "1 234", "1,234,567", "1.2K", "3.4M" -> a number; anything else -> null. */
 export function parseCount(raw: string): number | null {
   const m = /^([\d.,\s]+?)\s*([KkMm])?$/.exec(raw.trim());
   if (!m) return null;
-  const n = parseFloat(m[1].replace(/\s/g, "").replace(",", "."));
+  // Strip grouping separators only: a space and a comma are thousands markers
+  // here, never a decimal point (Telegram writes "1 234" and "1,234,567"),
+  // while the dot stays the decimal point for a K/M suffix ("1.2K").
+  const n = parseFloat(m[1].replace(/[\s,]/g, ""));
   if (!Number.isFinite(n)) return null;
   const mult = m[2] ? (m[2].toLowerCase() === "k" ? 1e3 : 1e6) : 1;
   return Math.round(n * mult);

@@ -23,7 +23,7 @@ They are the `TWINOS_VERBS` list in `twinos_verbs.py`, so the preferred wiring i
 |---|---|---|---|
 | `twinos_draft` | `twinos_draft: gold_map \| 2410 held, buyers back above 2425 \| ask` | `POST /functions/v1/content-draft`, then `content-request-approval` when `ask` | Nothing is posted; a draft with claims is flagged for Jack |
 | `twinos_draft` | `twinos_draft: batch` | `POST /functions/v1/content-batch` | Only runs the batch into the Desk group |
-| `twinos_schedule` | `twinos_schedule: c42 📅 2026-10-06 ⏰ 07:50 on telegram` | `POST /functions/v1/content-schedule` | The server returns 403 for any item with a price, level, result or offer; ABDUL says so and stops |
+| `twinos_schedule` | `twinos_schedule: c42 📅 2026-10-06 ⏰ 07:50` | `POST /functions/v1/content-schedule` | The server returns 403 for any item with a price, level, result or offer; ABDUL says so and stops. The route takes no platform: the post publishes where it was drafted for |
 | `twinos_result` | `twinos_result: 3` | `POST /functions/v1/results-reply` with `{signal_id}` only | A result not on the board: nothing is posted. ABDUL never supplies numbers |
 | `twinos_link` | `twinos_link: swap-macronews-2611 \| swap \| macronews \| MacroNews` | `POST /functions/v1/links` | A name not in `src-campaign-yymm` form |
 | `twinos_friday` | `twinos_friday: latest` | `GET /rest/v1/v_friday_scoreboard` | Read only |
