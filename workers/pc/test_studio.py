@@ -48,6 +48,11 @@ class Srt(unittest.TestCase):
     def test_a_segment_before_the_offset_clamps_to_zero(self):
         self.assertIn("00:00:00,000 -->", clipper.srt([seg(5, 8, "x")], offset=10.0))
 
+    def test_milliseconds_round_to_nearest_and_carry(self):
+        # Truncating the fraction wrote 0.29 s as ,289 and drifted every line.
+        out = clipper.srt([seg(0.29, 61.9999, "x")], offset=0.0)
+        self.assertIn("00:00:00,290 --> 00:01:02,000", out)
+
 
 class FilterGraphs(unittest.TestCase):
     def test_every_layout_ends_in_a_1080_by_1920_video_labelled_v(self):
@@ -158,6 +163,63 @@ class RunWiring(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     clipper.run(src, layout="nope")
         self.assertEqual(calls, [])
+
+    def test_an_ass_with_word_events_is_written_next_to_the_srt(self):
+        calls = []
+        segs = [seg(0, 40, "today gold zone is here")]
+        segs[0]["words"] = [{"start": 0.0, "end": 2.0, "word": "today"},
+                            {"start": 2.0, "end": 4.0, "word": "gold"}]
+        with tempfile.TemporaryDirectory() as d:
+            src = Path(d) / "live.mp4"
+            src.write_bytes(b"x")
+            with mock.patch.object(clipper, "_ffmpeg", return_value="ffmpeg"), \
+                 mock.patch.object(clipper, "transcribe", return_value=segs), \
+                 mock.patch.object(clipper.subprocess, "run", side_effect=lambda argv, **_: calls.append(list(argv))):
+                clipper.run(src, max_clips=1)
+            out = Path(d) / "clips" / "live"
+            ass = (out / "clip_1.ass").read_text()
+            self.assertTrue((out / "clip_1.srt").exists())
+        self.assertIn("[Script Info]", ass)
+        self.assertIn("Dialogue: 0,0:00:00.00,0:00:02.00,Caption,60,60,90,today", ass)
+
+
+class TranscribeWords(unittest.TestCase):
+    def test_word_timings_are_kept_and_the_flags_are_asked_for(self):
+        class Word:
+            def __init__(self, word, start, end):
+                self.word, self.start, self.end = word, start, end
+
+        class Segment:
+            start, end, text = 1.0, 2.0, " gold held "
+            words = [Word(" gold", 1.0, 1.4), Word(" held", 1.4, 2.0)]
+
+        class Model:
+            def __init__(self):
+                self.kwargs = {}
+
+            def transcribe(self, audio, **kwargs):
+                self.kwargs = kwargs
+                return [Segment()], {}
+
+        model = Model()
+        with mock.patch.object(clipper, "load_model", return_value=(model, "cpu", "int8")):
+            segs = clipper.transcribe(Path("a.wav"), "en")
+        self.assertTrue(model.kwargs["word_timestamps"])
+        self.assertEqual(segs[0]["text"], "gold held")
+        self.assertEqual([wd["word"] for wd in segs[0]["words"]], ["gold", "held"])
+
+    def test_a_segment_without_words_still_transcribes(self):
+        class Segment:
+            start, end, text = 5.0, 6.0, "no timings"
+            words = None
+
+        class Model:
+            def transcribe(self, audio, **kwargs):
+                return [Segment()], {}
+
+        with mock.patch.object(clipper, "load_model", return_value=(Model(), "cpu", "int8")):
+            segs = clipper.transcribe(Path("a.wav"), "en")
+        self.assertNotIn("words", segs[0])
 
 
 class WordCaptions(unittest.TestCase):

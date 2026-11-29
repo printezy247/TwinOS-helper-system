@@ -1,10 +1,19 @@
 import { assertEquals } from "std/assert/mod.ts";
-import { validate } from "./signals.ts";
+import { normalizeDirection, validate } from "./signals.ts";
 
 /**
  * The payload contract EzyAi's signal bot relies on (docs/SIGNAL-BOT.md,
  * docs/API.md). If any of these change, the bot's push breaks.
  */
+
+Deno.test("normalizeDirection: long/short and buy/sell, case and space insensitive", () => {
+  assertEquals(normalizeDirection("long"), "buy");
+  assertEquals(normalizeDirection("BUY"), "buy");
+  assertEquals(normalizeDirection(" Short "), "sell");
+  assertEquals(normalizeDirection("sell"), "sell");
+  assertEquals(normalizeDirection("hold"), null);
+  assertEquals(normalizeDirection(undefined), null);
+});
 
 Deno.test("a full signal row passes and keeps its numbers", () => {
   const r = validate({
@@ -55,9 +64,14 @@ Deno.test("external_id is the one hard requirement", () => {
   assertEquals(validate({ external_id: "x".repeat(121) }).ok, false);
 });
 
-Deno.test("a bad status or direction is refused, not silently dropped", () => {
+Deno.test("a bad status is refused, and long/short normalize to buy/sell", () => {
   assertEquals(validate({ external_id: "x", status: "won" }).ok, false);
-  assertEquals(validate({ external_id: "x", direction: "long" }).ok, false);
+  // TradingView alerts and the bot say long/short; both map onto the stored words.
+  const long = validate({ external_id: "x", direction: "LONG" });
+  const short = validate({ external_id: "x", direction: " short " });
+  assertEquals(long.ok && long.value.direction, "buy");
+  assertEquals(short.ok && short.value.direction, "sell");
+  assertEquals(validate({ external_id: "x", direction: "sideways" }).ok, false);
 });
 
 Deno.test("a non-numeric price is refused", () => {

@@ -22,6 +22,14 @@ Deno.test("csvCell: a cell a spreadsheet would execute is defused, a negative nu
   assertEquals(csvCell("-2.5"), "-2.5", "a minus is how numbers are written, not a formula");
 });
 
+Deno.test("csvCell: a leading space does not smuggle a formula past the guard", () => {
+  assertEquals(csvCell(" =1+1"), "' =1+1", "the space does not hide the equals");
+  assertEquals(
+    csvCell(' =HYPERLINK("http://x","click")'),
+    '"\' =HYPERLINK(""http://x"",""click"")"',
+  );
+});
+
 Deno.test("toCsv: a header, one row per record, CRLF, and the columns in the given order", () => {
   const csv = toCsv([
     { b: "2", a: "1" },

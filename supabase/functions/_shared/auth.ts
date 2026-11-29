@@ -98,7 +98,9 @@ async function verifyServiceJwt(jwt: string, secret: string): Promise<boolean> {
   if (parts.length !== 3) return false;
   const [h, p, s] = parts;
   try {
-    const headerJson = atob(h.replace(/-/g, "+").replace(/_/g, "/"));
+    const b64 = h.replace(/-/g, "+").replace(/_/g, "/");
+    // base64url drops the padding; atob needs it back (same as decodeJwtPayload).
+    const headerJson = atob(b64 + "=".repeat((4 - (b64.length % 4)) % 4));
     const header = JSON.parse(headerJson) as { alg?: string };
     if (header.alg !== "HS256") return false;
     const key = await crypto.subtle.importKey(
@@ -242,9 +244,14 @@ async function callerFromKey(token: string): Promise<Caller> {
   // caller can back off (retry_after_s is a conservative whole window).
   const limit = typeof data.rate_limit_per_min === "number" ? data.rate_limit_per_min : 0;
   if (limit > 0) {
-    const bucket = keyBuckets.get(data.id) ?? { tokens: limit, at: Date.now(), limit };
-    keyBuckets.set(data.id, bucket);
-    registerLimiter(`key:${data.name}`, () => Math.floor(bucket.tokens));
+    let bucket = keyBuckets.get(data.id);
+    if (!bucket) {
+      // Register the live gauge only when the bucket is first created: doing it
+      // on every request keeps re-registering the same key.
+      bucket = { tokens: limit, at: Date.now(), limit };
+      keyBuckets.set(data.id, bucket);
+      registerLimiter(`key:${data.name}`, () => Math.floor(bucket!.tokens));
+    }
     if (!takeKeyToken(bucket)) {
       throw new HttpError(429, "rate_limited", `rate limit reached for key ${data.name}`, {
         limit_per_min: limit,

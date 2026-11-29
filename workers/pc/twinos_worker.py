@@ -31,6 +31,7 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -41,9 +42,14 @@ from typing import Any, Callable
 log = logging.getLogger("twinos-worker")
 
 WORKER_NAME = f"{socket.gethostname()}-pc"
-POLL_S = 20
 IDLE_POLL_S = 60
 TIMEOUT_S = 30
+# A hung ffmpeg must fail the job (the worker reports it), not stall the
+# single-threaded loop forever: candidate cut / cover grab.
+CUT_TIMEOUT_S = 1800
+COVER_TIMEOUT_S = 120
+# A long backup or clip is not a dead worker: beat while the job runs.
+HEARTBEAT_S = 120
 DROP_DIR = Path(os.environ.get("TWINOS_DROP_DIR", "~/EzyMap/out")).expanduser()
 LIVES_DIR = Path(os.environ.get("TWINOS_LIVES_DIR", "~/EzyMap/lives")).expanduser()
 DONE_DIR = DROP_DIR / ".ingested"
@@ -77,6 +83,13 @@ def keyring(key: str, required: bool = True) -> str:
     if not value and required:
         raise SystemExit(f"keyring has no 'twinos/{key}'. See workers/pc/README.md")
     return value
+
+
+def _idem(prefix: str, *parts: Any) -> str:
+    """A stable key for one logical write, so a retry after a timeout cannot
+    apply it twice (the MCP bridge sends one on every retried write too)."""
+    raw = ":".join(str(p) for p in parts)
+    return f"{prefix}:{hashlib.sha256(raw.encode()).hexdigest()[:32]}"
 
 
 class Api:
@@ -132,7 +145,9 @@ class Api:
         return body.get("job")
 
     def result(self, job_id: str, ok: bool, result: dict[str, Any] | None = None, error: str | None = None) -> None:
-        status, body = self.call("jobs/result", {"job_id": job_id, "ok": ok, "result": result or {}, "error": error})
+        # One key per job: a retried report must not finalize the job twice.
+        status, body = self.call("jobs/result", {"job_id": job_id, "ok": ok, "result": result or {}, "error": error},
+                                 idempotency_key=_idem("result", job_id))
         if status != 200:
             log.error("result post failed %s %s", status, body)
 
@@ -160,7 +175,12 @@ def signed_upload(api: Api, path: Path) -> dict[str, Any]:
     status, body = api.call("jobs/upload-url", {"filename": path.name, "content_type": ctype, "bytes": size})
     if status != 200:
         raise RuntimeError(f"upload-url refused: {status} {body}")
-    req = urllib.request.Request(body["signed_url"], data=path.read_bytes(), method="PUT",
+    data = path.read_bytes()
+    # The size was read before the read: a file still being written would send
+    # more (or fewer) bytes than the URL was signed for. Fail loudly instead.
+    if len(data) != size:
+        raise RuntimeError(f"{path.name} changed while uploading: {size} bytes signed, {len(data)} read")
+    req = urllib.request.Request(body["signed_url"], data=data, method="PUT",
                                  headers={"Content-Type": ctype, "x-upsert": "true"})
     with urllib.request.urlopen(req, timeout=300) as res:
         if res.status not in (200, 201):
@@ -175,12 +195,19 @@ def signed_upload(api: Api, path: Path) -> dict[str, Any]:
     return {"asset_id": reg.get("asset_id"), "path": body["path"], "bytes": size}
 
 
+CONTENT_TYPES = {
+    ".mp4": "video/mp4",
+    ".mov": "video/quicktime",
+    ".webm": "video/webm",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+}
+
+
 def content_type_for(path: Path) -> str:
-    s = path.suffix.lower()
-    if s in VIDEO_EXT:
-        return "video/mp4"
-    return {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}.get(
-        s, "application/octet-stream")
+    return CONTENT_TYPES.get(path.suffix.lower(), "application/octet-stream")
 
 
 def check_media_path(p: Path, what: str = "job") -> Path:
@@ -238,14 +265,26 @@ def job_telechurn_import(api: Api, payload: dict[str, Any]) -> dict[str, Any]:
                 "leaves": int(float(r.get("leaves") or r.get("Leaves") or 0)),
                 "retained": int(float(r.get("retained") or r.get("Retained") or 0)),
             })
-    status, body = api.call("jobs/telechurn", {"week_start": week, "rows": rows})
+    status, body = api.call("jobs/telechurn", {"week_start": week, "rows": rows},
+                            idempotency_key=_idem("telechurn", week))
     if status != 200:
         raise RuntimeError(f"telechurn import refused: {status} {body}")
     return {"week_start": week, "rows": len(rows)}
 
 
 def job_backup(api: Api, payload: dict[str, Any]) -> dict[str, Any]:
-    """Nightly pg_dump to ~/EzyMap/backups (plan §9.A.7). Uses `supabase db dump` if present, else pg_dump."""
+    """Nightly pg_dump to ~/EzyMap/backups (plan §9.A.7). Uses pg_dump; the supabase CLI only on an explicit opt-in."""
+    # Both the .sql and the gzip's .sql.gz are owner-only from creation: a
+    # world-readable dump would leak the whole database for as long as it sits
+    # between pg_dump and the chmod that used to come afterwards.
+    old_umask = os.umask(0o077)
+    try:
+        return _run_backup()
+    finally:
+        os.umask(old_umask)
+
+
+def _run_backup() -> dict[str, Any]:
     BACKUP_DIR.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M")
     out = BACKUP_DIR / f"twinos-{stamp}.sql"
@@ -258,10 +297,20 @@ def job_backup(api: Api, payload: dict[str, Any]) -> dict[str, Any]:
         env, dbname = _pg_env_from_url(db_url)
         cmd = ["pg_dump", "--no-owner", "--no-privileges", "--schema=public", "-f", str(out), dbname]
     elif shutil.which("supabase") and db_url:
-        # The CLI only accepts the URL as an argument; prefer pg_dump above.
+        # The CLI only accepts the URL as an argument, so the database password
+        # would sit in /proc/<pid>/cmdline for the whole dump. That is a
+        # deliberate exposure, never a silent fallback.
+        if os.environ.get("TWINOS_ALLOW_DB_URL_ARGV") != "1":
+            raise RuntimeError(
+                "pg_dump (postgresql-client) is not installed; refusing the "
+                "supabase db dump fallback because it puts the database "
+                "password on the command line (readable in /proc). Install "
+                "postgresql-client, or set TWINOS_ALLOW_DB_URL_ARGV=1 to "
+                "accept that exposure."
+            )
         cmd = ["supabase", "db", "dump", "--db-url", db_url, "-f", str(out)]
     else:
-        raise RuntimeError("need pg_dump or supabase CLI, plus keyring twinos/db_url")
+        raise RuntimeError("need pg_dump (apt install postgresql-client), plus keyring twinos/db_url")
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=1800, check=False, env=env)
     if r.returncode != 0:
         # Never echo the command: it carries the connection string.
@@ -348,7 +397,8 @@ def job_clip(api: Api, payload: dict[str, Any]) -> dict[str, Any]:
         exe = shutil.which("ffmpeg")
         if not exe:
             raise RuntimeError("ffmpeg not on PATH")
-        subprocess.run(moments.window_cut_command(exe, src, start, end, out), check=True, capture_output=True)
+        subprocess.run(moments.window_cut_command(exe, src, start, end, out), check=True, capture_output=True,
+                       timeout=CUT_TIMEOUT_S)  # a hung ffmpeg fails the job, never stalls the loop
         return {"file": out.name, "start": start, "end": end, "candidate_cut": True}
     if payload.get("longform"):
         # Sunday-live long-form (Phase 7): the best 8-20 minute window plus
@@ -504,7 +554,9 @@ def job_clip_candidates(api: Api, payload: dict[str, Any]) -> dict[str, Any]:
     """Wave 4 item 3: scene splits + transcript bursts → ranked moments.
 
     Nothing is cut here: moments wait for Jack in clip_candidates and the
-    Desk use tap queues the cut. Needs ffmpeg + faster-whisper on the PC.
+    Desk use tap queues the cut. A cover frame of the top moment is drawn next
+    to the recording (best effort: it never fails the scan). Needs ffmpeg +
+    faster-whisper on the PC.
     """
     try:
         from studio import moments  # noqa: WPS433 (optional dependency)
@@ -523,11 +575,27 @@ def job_clip_candidates(api: Api, payload: dict[str, Any]) -> dict[str, Any]:
         src = found
     found_moments = moments.find_moments(src, lang=str(payload.get("lang") or "en"),
                                          max_moments=int(payload.get("max_moments", 5)))
-    return {"source_path": str(src), "candidates": [
+    result: dict[str, Any] = {"source_path": str(src), "candidates": [
         {"start_s": m["start"], "end_s": m["end"], "score": m["score"],
          "reason": m["reason"], "hook_text": None}
         for m in found_moments
     ]}
+    if found_moments:
+        # A cover frame for the top moment: the picture Jack sees while he
+        # decides. Its failure is cosmetic, so it never fails the scan.
+        top = found_moments[0]
+        try:
+            exe = shutil.which("ffmpeg")
+            if exe:
+                dest = src.parent / "covers" / f"{src.stem}_{int(top['start'])}.jpg"
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                text = " ".join(str(top.get("text") or top.get("reason") or "").split()[:6])
+                subprocess.run(moments.cover_command(exe, src, top["start"], dest, text),
+                               check=True, capture_output=True, timeout=COVER_TIMEOUT_S)
+                result["cover"] = {"file": dest.name, "path": str(dest), "at_s": top["start"]}
+        except (OSError, subprocess.SubprocessError, ValueError):
+            log.exception("cover render failed for %s", src)
+    return result
 
 
 VOICE_DIR = Path("~/TwinOS-data/voice/jack").expanduser()
@@ -618,6 +686,15 @@ def run_one(api: Api, job: dict[str, Any]) -> None:
         api.result(job_id, False, error=str(e)[:900])
 
 
+def _busy_beats(api: Api, done: threading.Event) -> None:
+    """Beat while a long job runs, so health does not read a 30-min backup as stale."""
+    while not done.wait(HEARTBEAT_S):
+        try:
+            api.beat("ok", detail={"busy": True})
+        except Exception:  # noqa: BLE001 - a beat must never kill the job
+            log.debug("busy beat failed", exc_info=True)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--once", action="store_true", help="claim at most one job and exit")
@@ -655,7 +732,15 @@ def main(argv: list[str] | None = None) -> int:
             api.beat("ok")
             last_beat = time.time()
         if job:
-            run_one(api, job)
+            beat_done = threading.Event()
+            beat_thread = threading.Thread(target=_busy_beats, args=(api, beat_done), daemon=True,
+                                           name="twinos-heartbeat")
+            beat_thread.start()
+            try:
+                run_one(api, job)
+            finally:
+                beat_done.set()
+            last_beat = time.time()
             if args.once:
                 break
             continue
@@ -669,7 +754,7 @@ def main(argv: list[str] | None = None) -> int:
                     log.info("drop folder: ingested %d file(s)", len(info["ingested"]))
         except Exception:  # noqa: BLE001 - keep polling whatever the folder did
             log.exception("drop folder scan failed")
-        time.sleep(IDLE_POLL_S if not job else POLL_S)
+        time.sleep(IDLE_POLL_S)
     log.info("worker stopped")
     return 0
 

@@ -72,6 +72,9 @@ serve(async (req) => {
 
   // POST /ai/generate
   if (method === "POST" && (tail.length === 0 || tail[0] === "generate")) {
+    // Generation is a paid OpenRouter call and reaches the prompt library +
+    // memories: the same pair behind drafting, not every dashboard login.
+    requireRole(caller.role, "ai.generate");
     const body = await readJson(req);
     const mode = (body.mode as string) || "draft_post";
     const messages = buildAiPrompt(mode, body as Record<string, unknown>);

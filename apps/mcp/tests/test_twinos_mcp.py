@@ -282,11 +282,15 @@ class TestRequestShapes(Base):
         self.assertEqual(r["body"], {"note": "map for Thursday"})
 
     def test_schedule(self):
-        tm.tool_call("twinos_schedule", {"content_id": "c42", "when": "2026-10-06T07:50:00+08:00", "platforms": ["telegram"]})
+        tm.tool_call("twinos_schedule", {"content_id": "c42", "when": "2026-10-06T07:50:00+08:00"})
         r = self.last()
         self.assertEqual(r["path"], "/functions/v1/content/c42/schedule")
         self.assertEqual(r["body"], {"run_at": "2026-10-06T07:50:00+08:00"})
-        self.assertNotIn("platforms", r["body"], "platforms is not part of the deployed contract")
+        # The route takes run_at only: a platform is never sent, and the tool
+        # no longer advertises one (content/index.ts schedule).
+        self.assertNotIn("platforms", r["body"])
+        spec = next(t for t in tm.TOOLS if t[0] == "twinos_schedule")
+        self.assertNotIn("platforms", spec[2])
 
     def test_result_reply_sends_only_the_id(self):
         tm.tool_call("twinos_result_reply", {"signal_id": "3", "status": "TP1", "pips": 40})
@@ -658,11 +662,16 @@ class TestAbdulVerbs(Base):
         self.assertIn("Jack's turn", out)
 
     def test_schedule_parses_abdul_date_marks_and_claims_are_refused(self):
-        out = tv.twinos_action("twinos_schedule", "c42 📅 2026-10-06 ⏰ 07:50 on telegram, threads", {})
+        out = tv.twinos_action("twinos_schedule", "c42 📅 2026-10-06 ⏰ 07:50", {})
         r = self.last()
         self.assertEqual(r["path"], "/functions/v1/content/c42/schedule")
-        self.assertEqual(r["body"]["run_at"], "2026-10-06T07:50:00")
-        self.assertIn("scheduled c42 for 2026-10-06 07:50 on telegram, threads", out)
+        self.assertEqual(r["body"], {"run_at": "2026-10-06T07:50:00"})  # run_at only, no platform
+        self.assertIn("scheduled c42 for 2026-10-06 07:50", out)
+        # The schedule route has no platform field, so the grammar does not
+        # accept "on ..." any more: it must not invent one.
+        out = tv.twinos_action("twinos_schedule", "c42 📅 2026-10-06 ⏰ 07:50 on telegram", {})
+        self.assertEqual(self.last()["body"], {"run_at": "2026-10-06T07:50:00"})
+        self.assertNotIn(" on telegram", out)
         FakeTwinOS.state["status_once"] = (403, {"error": "claim post needs approval"})
         out = tv.twinos_action("twinos_schedule", "c43 at 2026-10-07 09:00", {})
         self.assertIn("Jack approves it on his phone first", out)

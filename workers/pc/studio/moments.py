@@ -73,6 +73,8 @@ def score_moments(
             "end": float(s.get("end", 0.0)),
             "score": round(score, 2),
             "reason": f"burst: {', '.join(hits[:3])}",
+            # Kept for the cover frame the caller draws from the top moment.
+            "text": str(s.get("text", "")).strip(),
         })
     scored.sort(key=lambda m: (-m["score"], m["start"]))
     return scored[:max(1, max_moments)]

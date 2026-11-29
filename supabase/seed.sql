@@ -885,4 +885,29 @@ insert into public.platform_accounts (platform, handle, vault_secret_name, scope
   ('x', null, null, array[]::text[], null, '{"status": "manual unless Jack accepts about $0.015 per post"}')
 on conflict (platform, handle) do update set vault_secret_name = excluded.vault_secret_name, scopes = excluded.scopes, daily_limit = excluded.daily_limit, meta = excluded.meta;
 
+-- ===========================================================================
+-- Commerce license -> catalog SKU mapping (migration 20261111133621 omitted
+-- this insert because it needs public.products rows, created just above).
+-- ===========================================================================
+insert into commerce.product_map (license_product, tier, catalog_sku) values
+  ('bundle', '1m', 'mt5_bundle_1m'),
+  ('bundle', '6m', 'mt5_bundle_6m'),
+  ('bundle', '1y', 'mt5_bundle_1y'),
+  ('bulkclose', '1m', 'mt5_bulk_close_1m'),
+  ('bulkclose', '6m', 'mt5_bulk_close_6m'),
+  ('bulkclose', '1y', 'mt5_bulk_close_1y'),
+  ('drawdownguardian', '1m', 'mt5_drawdown_guardian_1m'),
+  ('drawdownguardian', '6m', 'mt5_drawdown_guardian_6m'),
+  ('drawdownguardian', '1y', 'mt5_drawdown_guardian_1y'),
+  ('autotpsl', '1m', 'mt5_auto_tpsl_1m'),
+  ('autotpsl', '6m', 'mt5_auto_tpsl_6m'),
+  ('autotpsl', '1y', 'mt5_auto_tpsl_1y'),
+  ('currencystrength', '1m', 'mt5_currency_strength_1m'),
+  ('currencystrength', '6m', 'mt5_currency_strength_6m'),
+  ('currencystrength', '1y', 'mt5_currency_strength_1y'),
+  ('mtfbias', '1m', 'mt5_mtf_bias_1m'),
+  ('mtfbias', '6m', 'mt5_mtf_bias_6m'),
+  ('mtfbias', '1y', 'mt5_mtf_bias_1y')
+on conflict (license_product, tier) do update set catalog_sku = excluded.catalog_sku;
+
 commit;

@@ -212,6 +212,36 @@ Deno.test("pollFacebook: Page post insights and the 7-day Page rollup become row
   assertEquals((acc.raw as { page_engaged_users: number }).page_engaged_users, 42);
 });
 
+Deno.test("pollFacebook: reactions delivered as an object are summed into likes", async () => {
+  const { f } = stub([
+    {
+      on: "/123/posts",
+      body: { data: [{ id: "123_900", created_time: "2026-10-20T08:00:00+0000" }] },
+    },
+    {
+      on: "/123_900/insights",
+      body: {
+        data: [
+          { name: "post_impressions", values: [{ value: 500 }] },
+          // The real Graph shape for post_reactions_by_type_total.
+          {
+            name: "post_reactions_by_type_total",
+            values: [{ value: { like: 18, love: 4, haha: 2, wow: 1 } }],
+          },
+          { name: "post_comments", values: [{ value: 3 }] },
+        ],
+      },
+    },
+    { on: "/123/insights", body: { data: [] } },
+  ]);
+  const out = await pollFacebook({ pageId: "123", token: "T" }, f);
+  const post = out.rows.find((r) => r.platform_post_id === "123_900");
+  if (!post) throw new Error("post row missing");
+  assertEquals(post.likes, 25); // 18 + 4 + 2 + 1, not null
+  assertEquals(post.views, 500);
+  assertEquals(post.comments, 3);
+});
+
 Deno.test("pollFacebook: a missing Page id is resolved from the Page token's /me", async () => {
   const { f, calls } = stub([
     { on: "/me?fields=id", body: { id: "123" } },
@@ -474,4 +504,15 @@ Deno.test("insightMap and insightSum read the Graph insights shape", () => {
   assertEquals(insightSum(body, "views"), 7);
   assertEquals(insightSum(body, "empty"), 0);
   assertEquals(insightSum(body, "missing"), 0);
+});
+
+Deno.test("insightMap and insightSum sum object-shaped values instead of NaN", () => {
+  const body = {
+    data: [
+      { name: "post_reactions_by_type_total", values: [{ value: { like: 7, love: 3 } }] },
+      { name: "daily", values: [{ value: { a: 2, b: 3 } }, { value: 4 }] },
+    ],
+  } as unknown as Record<string, unknown>;
+  assertEquals(insightMap(body).get("post_reactions_by_type_total"), 10);
+  assertEquals(insightSum(body, "daily"), 9);
 });

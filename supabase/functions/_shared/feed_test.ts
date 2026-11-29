@@ -85,6 +85,15 @@ Deno.test("decodeEntities: numeric and hex references, CDATA unwrapped once", ()
   assertEquals(decodeEntities("<![CDATA[a &amp; b]]>"), "a & b");
 });
 
+Deno.test("decodeEntities: a bad numeric reference keeps its literal text, never throws", () => {
+  // Each of these would either throw or inject a NUL if passed to fromCodePoint.
+  assertEquals(decodeEntities("bad &#0; ref"), "bad &#0; ref");
+  assertEquals(decodeEntities("lone &#xD800; surrogate"), "lone &#xD800; surrogate");
+  assertEquals(decodeEntities("too big &#x110000;"), "too big &#x110000;");
+  // A good reference beside a bad one still decodes.
+  assertEquals(decodeEntities("&#65;&#0;&#66;"), "A&#0;B");
+});
+
 const BLUESKY = JSON.stringify({
   posts: [
     { uri: "at://did:plc:abc123/app.bsky.feed.post/3kxyz", author: { handle: "jack.bsky.social" },

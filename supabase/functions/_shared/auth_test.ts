@@ -49,6 +49,54 @@ function fakeJwt(claims: Record<string, unknown>): string {
   return `${b64({ alg: "HS256", typ: "JWT" })}.${b64(claims)}.${"s".repeat(12)}`;
 }
 
+/** A real HS256 token, so the header signature branch runs (and must restore padding). */
+async function signedJwt(
+  claims: Record<string, unknown>,
+  secret: string,
+  header: Record<string, unknown> = { alg: "HS256", typ: "JWT" },
+): Promise<string> {
+  const b64 = (o: unknown) =>
+    btoa(JSON.stringify(o)).replace(/=+$/, "").replace(/\+/g, "-").replace(/\//g, "_");
+  const h = b64(header);
+  const p = b64(claims);
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`${h}.${p}`)));
+  let bin = "";
+  for (const b of sig) bin += String.fromCharCode(b);
+  const s = btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return `${h}.${p}.${s}`;
+}
+
+Deno.test("isServiceKey: verifyServiceJwt restores base64url padding on the header", async () => {
+  const secret = "test-jwt-secret";
+  // This header's base64url form is not a multiple of 4, so atob needs padding.
+  const jwt = await signedJwt({ role: "service_role" }, secret, {
+    alg: "HS256",
+    typ: "JWT",
+    kid: "x1",
+  });
+  const prevSecret = Deno.env.get("SUPABASE_JWT_SECRET");
+  const prevKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  const prevUrl = Deno.env.get("SUPABASE_URL");
+  Deno.env.set("SUPABASE_JWT_SECRET", secret);
+  Deno.env.delete("SUPABASE_SERVICE_ROLE_KEY");
+  Deno.env.delete("SUPABASE_URL"); // no remote fallback: the local signature must carry it
+  try {
+    assertEquals(await isServiceKey(jwt), true);
+  } finally {
+    if (prevSecret === undefined) Deno.env.delete("SUPABASE_JWT_SECRET");
+    else Deno.env.set("SUPABASE_JWT_SECRET", prevSecret);
+    if (prevKey !== undefined) Deno.env.set("SUPABASE_SERVICE_ROLE_KEY", prevKey);
+    if (prevUrl !== undefined) Deno.env.set("SUPABASE_URL", prevUrl);
+  }
+});
+
 async function withAuthStub<T>(status: number, run: (calls: { n: number }) => Promise<T>): Promise<T> {
   const original = globalThis.fetch;
   const calls = { n: 0 };

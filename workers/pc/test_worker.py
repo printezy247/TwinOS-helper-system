@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import json
 import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -116,9 +117,44 @@ class TelechurnTests(unittest.TestCase):
                 wr.writerow(["tt-live-2610", "12", "3", "9"])
             out = w.job_telechurn_import(api, {"week_start": "2026-10-05", "path": str(p)})
         self.assertEqual(out["rows"], 1)
-        path, body, _ = api.calls[-1]
+        path, body, idem = api.calls[-1]
         self.assertEqual(path, "jobs/telechurn")
         self.assertEqual(body["rows"][0]["link_name"], "tt-live-2610")
+        # A retried import must not run twice: one key for the week.
+        self.assertTrue(idem and idem.startswith("telechurn:"))
+
+    def test_the_same_week_gets_the_same_key_and_another_week_does_not(self):
+        self.assertEqual(w._idem("telechurn", "2026-10-05"), w._idem("telechurn", "2026-10-05"))
+        self.assertNotEqual(w._idem("telechurn", "2026-10-05"), w._idem("telechurn", "2026-10-12"))
+
+    def test_the_post_carries_the_key_on_the_wire(self):
+        # The retry loop inside Api.call re-sends the same request: without the
+        # header the server cannot tell a retry from a second import.
+        seen = {}
+
+        class Resp:
+            status = 200
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self):
+                return b"{}"
+
+        def fake_urlopen(req, timeout=None):
+            seen.update({k.lower(): v for k, v in req.header_items()})
+            return Resp()
+
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"HOME": d}), \
+                mock.patch("urllib.request.urlopen", fake_urlopen):
+            p = Path(d) / "EzyMap" / "telechurn" / "2026-10-05.csv"
+            p.parent.mkdir(parents=True)
+            p.write_text("link_name,joins,leaves,retained\ntt-live-2610,12,3,9\n")
+            w.job_telechurn_import(w.Api(), {"week_start": "2026-10-05", "path": str(p)})
+        self.assertTrue(seen["idempotency-key"].startswith("telechurn:"), seen)
 
 
 class RunOneTests(unittest.TestCase):
@@ -144,6 +180,17 @@ class DropFolderTests(unittest.TestCase):
                 st.return_value.st_size = w.MAX_ASSET_BYTES + 1
                 st.return_value.st_mtime = 0
                 with self.assertRaises(RuntimeError):
+                    w.signed_upload(api, p)
+
+    def test_a_file_that_changed_after_the_size_was_read_is_refused(self):
+        # The URL is signed for `size` bytes; sending a different file would
+        # truncate or reject it silently. Fail before the PUT.
+        api = FakeApi(status=200, body={"signed_url": "https://example.invalid/x", "path": "p"})
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "live.mp4"
+            p.write_bytes(b"0")
+            with mock.patch.object(Path, "read_bytes", return_value=b"0123456789"):
+                with self.assertRaisesRegex(RuntimeError, "changed while uploading"):
                     w.signed_upload(api, p)
 
 
@@ -264,6 +311,43 @@ class LongformTests(unittest.TestCase):
         run.assert_called_once()
 
 
+class ClipCandidatesTests(unittest.TestCase):
+    """The scan ranks moments and draws one cover for the top one."""
+
+    MOMENT = {"start": 70.0, "end": 100.0, "score": 3.0, "reason": "burst: entry, risk",
+              "text": "gold held 4600 and the entry was clean"}
+
+    def run_scan(self, fake_run):
+        from studio import moments
+
+        home = Path(tempfile.mkdtemp())
+        lives = home / "EzyMap" / "lives"
+        lives.mkdir(parents=True)
+        src = lives / "live_2026-09-28.mp4"
+        src.write_bytes(b"x")
+        with mock.patch.dict(os.environ, {"HOME": str(home)}), \
+                mock.patch.object(moments, "find_moments", return_value=[dict(self.MOMENT)]), \
+                mock.patch.object(w.shutil, "which", return_value="/usr/bin/ffmpeg"), \
+                mock.patch.object(w.subprocess, "run", side_effect=fake_run):
+            return w.job_clip_candidates(FakeApi(), {"path": str(src)})
+
+    def test_the_cover_is_drawn_from_the_top_moment_with_its_words(self):
+        calls = []
+        out = self.run_scan(lambda cmd, **kw: calls.append(cmd))
+        self.assertEqual(out["cover"]["file"], "live_2026-09-28_70.jpg")
+        self.assertEqual(out["candidates"][0]["start_s"], 70.0)
+        self.assertIn("drawtext", " ".join(calls[0]))
+        self.assertIn("gold held 4600", " ".join(calls[0]))
+
+    def test_a_cover_failure_does_not_fail_the_scan(self):
+        def boom(cmd, **kw):
+            raise subprocess.CalledProcessError(1, cmd)
+
+        out = self.run_scan(boom)
+        self.assertNotIn("cover", out)
+        self.assertEqual(len(out["candidates"]), 1)
+
+
 class CheckMediaPath(unittest.TestCase):
     """Job payloads may name files only inside the EzyMap tree."""
 
@@ -298,6 +382,67 @@ class ContentTypeFor(unittest.TestCase):
     def test_video_and_unknown(self):
         self.assertEqual(w.content_type_for(Path("a.mp4")), "video/mp4")
         self.assertEqual(w.content_type_for(Path("a.weird")), "application/octet-stream")
+
+    def test_every_drop_folder_video_type_has_its_own_mime(self):
+        # A .mov uploaded as video/mp4 is refused or mistranscoded downstream.
+        self.assertEqual(w.content_type_for(Path("a.MOV")), "video/quicktime")
+        self.assertEqual(w.content_type_for(Path("a.webm")), "video/webm")
+
+
+class BackupTests(unittest.TestCase):
+    """The dump is owner-only from creation and the password never rides on argv."""
+
+    URL = "postgresql://postgres:pa%40ss@db.host:5432/postgres"
+
+    def run_backup(self, which, fake_run):
+        def which_of(name):
+            return "/usr/bin/" + name if name in which else None
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(w, "BACKUP_DIR", Path(d)), \
+                mock.patch.object(w, "keyring", return_value=self.URL), \
+                mock.patch.object(w.shutil, "which", side_effect=which_of), \
+                mock.patch.object(w.subprocess, "run", side_effect=fake_run):
+            return w.job_backup(FakeApi(), {})
+
+    def test_without_pg_dump_the_argv_fallback_is_refused_unless_opted_in(self):
+        calls = []
+        with mock.patch.dict(os.environ, {"TWINOS_ALLOW_DB_URL_ARGV": ""}):
+            with self.assertRaisesRegex(RuntimeError, "postgresql-client") as cm:
+                self.run_backup({"supabase"}, lambda cmd, **kw: calls.append(cmd))
+        self.assertIn("TWINOS_ALLOW_DB_URL_ARGV", str(cm.exception))
+        self.assertEqual(calls, [])  # the dump never ran
+
+    def test_pg_dump_gets_the_password_in_env_never_in_argv(self):
+        from types import SimpleNamespace
+
+        seen = {}
+
+        def fake_run(cmd, **kw):
+            seen["cmd"], seen["env"] = cmd, kw.get("env") or {}
+            return SimpleNamespace(returncode=1, stdout="", stderr="boom")
+
+        with self.assertRaisesRegex(RuntimeError, "dump failed"):
+            self.run_backup({"pg_dump"}, fake_run)
+        self.assertNotIn("pa@ss", " ".join(seen["cmd"]))
+        self.assertNotIn("pa%40ss", " ".join(seen["cmd"]))
+        self.assertEqual(seen["env"]["PGPASSWORD"], "pa@ss")
+
+    def test_the_whole_dump_runs_under_a_restrictive_umask_and_restores_it(self):
+        before = os.umask(0o077)
+        os.umask(before)  # read the current mask without changing it
+        seen = {}
+
+        def fake_run_backup():
+            current = os.umask(0o022)
+            os.umask(current)
+            seen["mask"] = current
+            return {"file": "x"}
+
+        with mock.patch.object(w, "_run_backup", fake_run_backup):
+            self.assertEqual(w.job_backup(FakeApi(), {}), {"file": "x"})
+        after = os.umask(before)  # restore, and read what it was
+        self.assertEqual(seen["mask"], 0o077)
+        self.assertEqual(after, before)
 
 
 class PgEnvFromUrl(unittest.TestCase):

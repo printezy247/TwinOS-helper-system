@@ -18,3 +18,12 @@ Deno.test("health beats still come from the remaining sources", () => {
     assert(can(r, "health.beat"), `${r} must still be able to beat`);
   }
 });
+
+Deno.test("ai.generate is Jack and ABDUL only: generation spends money", () => {
+  assert(can("jack", "ai.generate"));
+  assert(can("abdul", "ai.generate"));
+  for (const r of ["viewer", "dashboard", "partner", "cron", "ops_bot", "pc_worker"] as const) {
+    assert(!can(r, "ai.generate"), `${r} must not be able to generate`);
+  }
+  assertEquals(PERMISSIONS["ai.generate"], ["jack", "abdul"]);
+});

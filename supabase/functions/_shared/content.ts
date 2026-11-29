@@ -281,12 +281,13 @@ export async function createDraft(input: DraftInput): Promise<DraftResult> {
     .single();
   if (e2 || !variant) throw new HttpError(503, "upstream_failed", `content_variants: ${e2?.message}`);
 
-  await db.from("compliance_checks").insert({
+  const { error: e3 } = await db.from("compliance_checks").insert({
     variant_id: variant.id,
     ok: compliance.ok,
     needs_approval: compliance.needs_approval,
     findings: compliance.findings,
   });
+  if (e3) throw new HttpError(503, "upstream_failed", `compliance_checks: ${e3.message}`);
 
   await logAction({
     actor: input.actor,
@@ -524,14 +525,12 @@ export async function enqueuePublish(
     // Approval may have queued these jobs before /schedule ran (or a job may
     // have failed earlier): the ignoreDuplicates upsert above leaves the old
     // run_at on the existing row, so the post would go out at the old time
-    // while the item says otherwise. Move waiting jobs to the new time and
-    // requeue failed ones. Done/claimed jobs are history — never touched.
+    // while the item says otherwise. One conditional update moves waiting jobs
+    // to the new time and requeues failed ones. Done/claimed jobs are history —
+    // never touched.
     for (const v of publishable) {
-      await db.from("publish_jobs").update({ run_at }).eq("variant_id", v.id).eq("kind", "post")
-        .in("status", ["queued"]);
-      await db.from("publish_jobs").update({
-        status: "queued", run_at, attempts: 0, last_error: null,
-      }).eq("variant_id", v.id).eq("kind", "post").in("status", ["failed"]);
+      await db.from("publish_jobs").update({ status: "queued", run_at, attempts: 0, last_error: null })
+        .eq("variant_id", v.id).eq("kind", "post").in("status", ["queued", "failed"]);
     }
   }
   const { data: item } = await db.from("content_items")

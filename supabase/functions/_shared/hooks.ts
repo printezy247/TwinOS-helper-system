@@ -56,10 +56,14 @@ export function eligibleCtas(rows: CtaRow[], platform: string, lang: string): Ct
   return rows.filter((r) => r.active && r.platform === platform && r.lang === lang);
 }
 
+/**
+ * Increment the rotation counters in the database. A read-modify-write here
+ * lost updates when two drafts picked the same line at once, so the counter
+ * moves in SQL via a SECURITY DEFINER rpc (see the hook_usage_rpc migration).
+ */
 async function bump(db: SupabaseClient, table: string, row: { id: number; times_used: number | null }): Promise<void> {
-  await db.from(table)
-    .update({ times_used: (row.times_used ?? 0) + 1, last_used_at: new Date().toISOString() })
-    .eq("id", row.id);
+  const rpc = table === "hooks" ? "bump_hook_usage" : "bump_cta_usage";
+  await db.rpc(rpc, { p_id: row.id });
 }
 
 /** Next hook for a pillar + language, rotated LRU. Null when the bank is empty. */
